@@ -290,9 +290,26 @@ generation can also receive Redis and `gcworld/database` connections through
 `LoadRoutes::attachRedisCache()` and `LoadRoutes::attachDatabase()`.
 
 `forceRoutes()` supplies an in-memory forward table and is useful for tests or
-specialized bootstrapping. `discoverRoute()` resolves a path without invoking
-its handler and returns `RouteDiscoveryData` containing the matched pattern,
-handler configuration, and captured values.
+specialized bootstrapping. `discoverRoute()` accepts a path or absolute URL.
+Only the path is matched, so the host, query string, and fragment are ignored.
+Omit the argument to inspect the current request. Discovery uses the same
+route prefix, Redis cache, and forced routes as `forward()`. It leaves the
+active route untouched and skips hooks, authorization checks, and dispatch.
+
+```php
+$route = $router->discoverRoute('https://example.org/users/42?tab=profile');
+if ($route !== null) {
+    $name = $route->getRouteName();
+    $class = $route->getHandlerClass();
+    $arguments = $route->getArguments();
+}
+```
+
+A miss returns `null`. On a match, `RouteDiscoveryData::getMatches()` returns
+only path captures. `getArguments()` includes `preArgs` before the captures
+and `postArgs` after them. `getRouteNameClean()` strips a trailing numeric
+suffix such as `_2`. Use `getPattern()` and `getHandler()` for the matched
+pattern and full handler configuration.
 
 ## Local development
 

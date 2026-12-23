@@ -160,16 +160,36 @@ class CoreRouter implements ConstantsInterface, RoutingInterface
      */
     public function discoverRoute(?string $path = null): ?RouteDiscoveryData
     {
-        $path = $path ?? $this->getPathInfo();
-
-        if (
-            $this->routePrefix != null &&
-            str_starts_with($path, $this->routePrefix)
-        ) {
-            $path = substr($path, strlen($this->routePrefix));
+        if ($path === null) {
+            $path = $this->getPathInfo();
+        } else {
+            $path = parse_url($path, PHP_URL_PATH);
+            if ($path === false) {
+                return null;
+            }
         }
 
+        return $this->lookupRoute($this->stripRoutePrefix($path ?? '/'));
+    }
+
+    private function stripRoutePrefix(string $path): string
+    {
+        if ($this->routePrefix !== null && str_starts_with($path, $this->routePrefix)) {
+            return substr($path, strlen($this->routePrefix));
+        }
+
+        return $path;
+    }
+
+    private function lookupRoute(string $path): ?RouteDiscoveryData
+    {
         $cDiscovery = new RouteDiscovery($this->name);
+        if ($this->cRedis) {
+            $cDiscovery->setRedis($this->cRedis);
+        }
+        if (!empty($this->forcedRoutes)) {
+            $cDiscovery->forceRoutes($this->forcedRoutes);
+        }
 
         return $cDiscovery->execute($path);
     }
@@ -189,24 +209,9 @@ class CoreRouter implements ConstantsInterface, RoutingInterface
             $path_info = $this->getPathInfo();
         }
 
-        $this->foundPathFull = $path_info;
-
-        if ($this->routePrefix != null) {
-            if (str_starts_with($path_info, $this->routePrefix)) {
-                $path_info = substr($path_info, strlen($this->routePrefix));
-            }
-        }
-
-        $this->foundPathClean = $path_info;
-
-        $cDiscovery = new RouteDiscovery($this->name);
-        if ($this->cRedis) {
-            $cDiscovery->setRedis($this->cRedis);
-        }
-        if (!empty($this->forcedRoutes)) {
-            $cDiscovery->forceRoutes($this->forcedRoutes);
-        }
-        $cDiscoveryData = $cDiscovery->execute($path_info);
+        $this->foundPathFull  = $path_info;
+        $this->foundPathClean = $this->stripRoutePrefix($path_info);
+        $cDiscoveryData       = $this->lookupRoute($this->foundPathClean);
 
         if ($cDiscoveryData === null) {
             $this->fireHook('404');
@@ -214,28 +219,17 @@ class CoreRouter implements ConstantsInterface, RoutingInterface
             return;
         }
 
-        $matches                   = $cDiscoveryData->getMatches();
-        $this->foundRouteArguments = $matches;
+        $this->foundRouteArguments = $cDiscoveryData->getMatches();
 
         if ($this->cDebugger !== null) {
             $this->cDebugger->logHit($cDiscoveryData->getPattern());
         }
 
-        $aHandler = $cDiscoveryData->getHandler();
-        $cHandler = null;
-
-        if (isset($aHandler['name'])) {
-            $this->foundRouteName = $aHandler['name'];
-            $tmp                  = explode('_', $aHandler['name']);
-            if (is_numeric($tmp[count($tmp) - 1])) {
-                array_pop($tmp);
-                $this->foundRouteNameClean = implode('_', $tmp);
-            } else {
-                $this->foundRouteNameClean = $this->foundRouteName;
-            }
-        }
-
-        $this->foundRouteData = $aHandler;
+        $aHandler                  = $cDiscoveryData->getHandler();
+        $cHandler                  = null;
+        $this->foundRouteName      = $cDiscoveryData->getRouteName();
+        $this->foundRouteNameClean = $cDiscoveryData->getRouteNameClean();
+        $this->foundRouteData      = $aHandler;
 
         $hasSession = false;
         //Used for new reverse name search.
@@ -250,26 +244,14 @@ class CoreRouter implements ConstantsInterface, RoutingInterface
             $hasSession = true;
         }
 
-        //Handle pre & post handler options
-        if (isset($aHandler['preArgs']) && is_array($aHandler['preArgs'])) {
-            $rev = array_reverse($aHandler['preArgs']);
-            foreach ($rev as $arg) {
-                array_unshift($matches, $arg);
-            }
-        }
-
-        if (isset($aHandler['postArgs']) && is_array($aHandler['postArgs'])) {
-            foreach ($aHandler['postArgs'] as $arg) {
-                $matches[] = $arg;
-            }
-        }
+        $matches = $cDiscoveryData->getArguments();
 
         if ($hasSession) {
             $this->securityCheck($aHandler, $matches);
         }
 
-        if (isset($aHandler['class']) && is_string($aHandler['class'])) {
-            $discovered_class = $aHandler['class'];
+        $discovered_class = $cDiscoveryData->getHandlerClass();
+        if ($discovered_class !== null) {
             if (class_exists($discovered_class)) {
                 $cHandler = $this->instantiateHandlerClass($discovered_class, $matches);
             } else {
